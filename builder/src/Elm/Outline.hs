@@ -57,6 +57,7 @@ data AppOutline =
     , _app_deps_indirect :: Map.Map Pkg.Name V.Version
     , _app_test_direct :: Map.Map Pkg.Name V.Version
     , _app_test_indirect :: Map.Map Pkg.Name V.Version
+    , _app_local_packages :: Map.Map Pkg.Name FilePath
     }
 
 
@@ -70,6 +71,7 @@ data PkgOutline =
     , _pkg_deps :: Map.Map Pkg.Name Con.Constraint
     , _pkg_test_deps :: Map.Map Pkg.Name Con.Constraint
     , _pkg_elm_version :: Con.Constraint
+    , _pkg_local_packages :: Map.Map Pkg.Name FilePath
     }
 
 
@@ -122,8 +124,8 @@ write root outline =
 encode :: Outline -> E.Value
 encode outline =
   case outline of
-    App (AppOutline elm srcDirs depsDirect depsTrans testDirect testTrans) ->
-      E.object
+    App (AppOutline elm srcDirs depsDirect depsTrans testDirect testTrans localPkgs) ->
+      E.object $
         [ "type" ==> E.chars "application"
         , "source-directories" ==> E.list encodeSrcDir (NE.toList srcDirs)
         , "elm-version" ==> V.encode elm
@@ -138,9 +140,12 @@ encode outline =
               , "indirect" ==> encodeDeps V.encode testTrans
               ]
         ]
+        ++
+        if Map.null localPkgs then []
+        else [ "local-packages" ==> encodeDeps E.chars localPkgs ]
 
-    Pkg (PkgOutline name summary license version exposed deps tests elm) ->
-      E.object
+    Pkg (PkgOutline name summary license version exposed deps tests elm localPkgs) ->
+      E.object $
         [ "type" ==> E.string (Json.fromChars "package")
         , "name" ==> Pkg.encode name
         , "summary" ==> E.string summary
@@ -151,6 +156,9 @@ encode outline =
         , "dependencies" ==> encodeDeps Con.encode deps
         , "test-dependencies" ==> encodeDeps Con.encode tests
         ]
+        ++
+        if Map.null localPkgs then []
+        else [ "local-packages" ==> encodeDeps E.chars localPkgs ]
 
 
 encodeExposed :: Exposed -> E.Value
@@ -193,13 +201,13 @@ read root =
 
         Right outline ->
           case outline of
-            Pkg (PkgOutline pkg _ _ _ _ deps _ _) ->
+            Pkg (PkgOutline pkg _ _ _ _ deps _ _ _) ->
               return $
                 if Map.notMember Pkg.core deps && pkg /= Pkg.core
                 then Left Exit.OutlineNoPkgCore
                 else Right outline
 
-            App (AppOutline _ srcDirs direct indirect _ _)
+            App (AppOutline _ srcDirs direct indirect _ _ _)
               | Map.notMember Pkg.core direct ->
                   return $ Left Exit.OutlineNoAppCore
 
@@ -290,6 +298,20 @@ appDecoder =
     <*> D.field "dependencies" (D.field "indirect" (depsDecoder versionDecoder))
     <*> D.field "test-dependencies" (D.field "direct" (depsDecoder versionDecoder))
     <*> D.field "test-dependencies" (D.field "indirect" (depsDecoder versionDecoder))
+    <*> localPackagesDecoder
+
+
+localPackagesDecoder :: Decoder (Map.Map Pkg.Name FilePath)
+localPackagesDecoder =
+  D.oneOf
+    [ D.field "local-packages" (D.dict (Pkg.keyDecoder Exit.OP_BadDependencyName) pathDecoder)
+    , return Map.empty
+    ]
+
+
+pathDecoder :: Decoder FilePath
+pathDecoder =
+  Json.toChars <$> D.string
 
 
 pkgDecoder :: Decoder PkgOutline
@@ -303,6 +325,7 @@ pkgDecoder =
     <*> D.field "dependencies" (depsDecoder constraintDecoder)
     <*> D.field "test-dependencies" (depsDecoder constraintDecoder)
     <*> D.field "elm-version" constraintDecoder
+    <*> localPackagesDecoder
 
 
 

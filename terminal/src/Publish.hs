@@ -90,7 +90,7 @@ publish env@(Env root _ manager registry outline) =
     Outline.App _ ->
       Task.throw Exit.PublishApplication
 
-    Outline.Pkg (Outline.PkgOutline pkg summary _ vsn exposed _ _ _) ->
+    Outline.Pkg (Outline.PkgOutline pkg summary _ vsn exposed _ _ _ _) ->
       do  let maybeKnownVersions = Registry.getVersions pkg registry
 
           reportPublishStart pkg vsn maybeKnownVersions

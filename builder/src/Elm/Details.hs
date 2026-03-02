@@ -145,7 +145,10 @@ verifyInstall :: BW.Scope -> FilePath -> Solver.Env -> Outline.Outline -> IO (Ei
 verifyInstall scope root (Solver.Env cache manager connection registry) outline =
   do  time <- File.getTime (root </> "elm.json")
       let key = Reporting.ignorer
-      let env = Env key scope root cache manager connection registry
+      let localPkgs = case outline of
+            Outline.App app -> Map.map (root </>) (Outline._app_local_packages app)
+            Outline.Pkg pkg -> Map.map (root </>) (Outline._pkg_local_packages pkg)
+      let env = Env key scope root cache manager connection registry localPkgs
       case outline of
         Outline.Pkg pkg -> Task.run (verifyPkg env time pkg >> return ())
         Outline.App app -> Task.run (verifyApp env time app >> return ())
@@ -200,6 +203,7 @@ data Env =
     , _manager :: Http.Manager
     , _connection :: Solver.Connection
     , _registry :: Registry.Registry
+    , _localPkgs :: Map.Map Pkg.Name FilePath
     }
 
 
@@ -218,7 +222,12 @@ initEnv key scope root =
                   return $ Left $ Exit.DetailsCannotGetRegistry problem
 
                 Right (Solver.Env cache manager connection registry) ->
-                  return $ Right (Env key scope root cache manager connection registry, outline)
+                  let
+                    localPkgs = case outline of
+                      Outline.App app -> Map.map (root </>) (Outline._app_local_packages app)
+                      Outline.Pkg pkg -> Map.map (root </>) (Outline._pkg_local_packages pkg)
+                  in
+                  return $ Right (Env key scope root cache manager connection registry localPkgs, outline)
 
 
 
@@ -229,7 +238,7 @@ type Task a = Task.Task Exit.Details a
 
 
 verifyPkg :: Env -> File.Time -> Outline.PkgOutline -> Task Details
-verifyPkg env time (Outline.PkgOutline pkg _ _ _ exposed direct testDirect elm) =
+verifyPkg env time (Outline.PkgOutline pkg _ _ _ exposed direct testDirect elm _) =
   if Con.goodElm elm
   then
     do  solution <- verifyConstraints env =<< union noDups direct testDirect
@@ -241,7 +250,7 @@ verifyPkg env time (Outline.PkgOutline pkg _ _ _ exposed direct testDirect elm) 
 
 
 verifyApp :: Env -> File.Time -> Outline.AppOutline -> Task Details
-verifyApp env time outline@(Outline.AppOutline elmVersion srcDirs direct _ _ _) =
+verifyApp env time outline@(Outline.AppOutline elmVersion srcDirs direct _ _ _ _) =
   if elmVersion == V.compiler
   then
     do  stated <- checkAppDeps outline
@@ -254,7 +263,7 @@ verifyApp env time outline@(Outline.AppOutline elmVersion srcDirs direct _ _ _) 
 
 
 checkAppDeps :: Outline.AppOutline -> Task (Map.Map Pkg.Name V.Version)
-checkAppDeps (Outline.AppOutline _ _ direct indirect testDirect testIndirect) =
+checkAppDeps (Outline.AppOutline _ _ direct indirect testDirect testIndirect _) =
   do  x <- union allowEqualDups indirect testDirect
       y <- union noDups direct testIndirect
       union noDups x y
@@ -265,7 +274,7 @@ checkAppDeps (Outline.AppOutline _ _ direct indirect testDirect testIndirect) =
 
 
 verifyConstraints :: Env -> Map.Map Pkg.Name Con.Constraint -> Task (Map.Map Pkg.Name Solver.Details)
-verifyConstraints (Env _ _ _ cache _ connection registry) constraints =
+verifyConstraints (Env _ _ _ cache _ connection registry _) constraints =
   do  result <- Task.io $ Solver.verify cache connection registry constraints
       case result of
         Solver.Ok details        -> return details
@@ -311,7 +320,7 @@ fork work =
 
 
 verifyDependencies :: Env -> File.Time -> ValidOutline -> Map.Map Pkg.Name Solver.Details -> Map.Map Pkg.Name a -> Task Details
-verifyDependencies env@(Env key scope root cache _ _ _) time outline solution directDeps =
+verifyDependencies env@(Env key scope root cache _ _ _ _) time outline solution directDeps =
   Task.eio id $
   do  Reporting.report key (Reporting.DStart (Map.size solution))
       mvar <- newEmptyMVar
@@ -378,32 +387,39 @@ type Dep =
 
 
 verifyDep :: Env -> MVar (Map.Map Pkg.Name (MVar Dep)) -> Map.Map Pkg.Name Solver.Details -> Pkg.Name -> Solver.Details -> IO Dep
-verifyDep (Env key _ _ cache manager _ _) depsMVar solution pkg details@(Solver.Details vsn directDeps) =
-  do  let fingerprint = Map.intersectionWith (\(Solver.Details v _) _ -> v) solution directDeps
-      exists <- Dir.doesDirectoryExist (Stuff.package cache pkg vsn </> "src")
-      if exists
-        then
-          do  Reporting.report key Reporting.DCached
-              maybeCache <- File.readBinary (Stuff.package cache pkg vsn </> "artifacts.dat")
-              case maybeCache of
-                Nothing ->
-                  build key cache depsMVar pkg details fingerprint Set.empty
+verifyDep (Env key _ _ cache manager _ _ localPkgs) depsMVar solution pkg details@(Solver.Details vsn directDeps) =
+  let fingerprint = Map.intersectionWith (\(Solver.Details v _) _ -> v) solution directDeps
+  in
+  case Map.lookup pkg localPkgs of
+    Just localPath ->
+      do  Reporting.report key Reporting.DCached
+          buildLocal key depsMVar pkg details fingerprint localPath
 
-                Just (ArtifactCache fingerprints artifacts) ->
-                  if Set.member fingerprint fingerprints
-                    then Reporting.report key Reporting.DBuilt >> return (Right artifacts)
-                    else build key cache depsMVar pkg details fingerprint fingerprints
-        else
-          do  Reporting.report key Reporting.DRequested
-              result <- downloadPackage cache manager pkg vsn
-              case result of
-                Left problem ->
-                  do  Reporting.report key (Reporting.DFailed pkg vsn)
-                      return $ Left $ Just $ Exit.BD_BadDownload pkg vsn problem
-
-                Right () ->
-                  do  Reporting.report key (Reporting.DReceived pkg vsn)
+    Nothing ->
+      do  exists <- Dir.doesDirectoryExist (Stuff.package cache pkg vsn </> "src")
+          if exists
+            then
+              do  Reporting.report key Reporting.DCached
+                  maybeCache <- File.readBinary (Stuff.package cache pkg vsn </> "artifacts.dat")
+                  case maybeCache of
+                    Nothing ->
                       build key cache depsMVar pkg details fingerprint Set.empty
+
+                    Just (ArtifactCache fingerprints artifacts) ->
+                      if Set.member fingerprint fingerprints
+                        then Reporting.report key Reporting.DBuilt >> return (Right artifacts)
+                        else build key cache depsMVar pkg details fingerprint fingerprints
+            else
+              do  Reporting.report key Reporting.DRequested
+                  result <- downloadPackage cache manager pkg vsn
+                  case result of
+                    Left problem ->
+                      do  Reporting.report key (Reporting.DFailed pkg vsn)
+                          return $ Left $ Just $ Exit.BD_BadDownload pkg vsn problem
+
+                    Right () ->
+                      do  Reporting.report key (Reporting.DReceived pkg vsn)
+                          build key cache depsMVar pkg details fingerprint Set.empty
 
 
 
@@ -437,7 +453,7 @@ build key cache depsMVar pkg (Solver.Details vsn _) f fs =
           do  Reporting.report key Reporting.DBroken
               return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
 
-        Right (Outline.Pkg (Outline.PkgOutline _ _ _ _ exposed deps _ _)) ->
+        Right (Outline.Pkg (Outline.PkgOutline _ _ _ _ exposed deps _ _ _)) ->
           do  allDeps <- readMVar depsMVar
               directDeps <- traverse readMVar (Map.intersection allDeps deps)
               case sequence directDeps of
@@ -481,6 +497,64 @@ build key cache depsMVar pkg (Solver.Details vsn _) f fs =
                                   do  writeDocs cache pkg vsn docsStatus results
                                       File.writeBinary path (ArtifactCache fingerprints artifacts)
                                       Reporting.report key Reporting.DBuilt
+                                      return (Right artifacts)
+
+
+
+-- BUILD LOCAL
+
+
+buildLocal :: Reporting.DKey -> MVar (Map.Map Pkg.Name (MVar Dep)) -> Pkg.Name -> Solver.Details -> Fingerprint -> FilePath -> IO Dep
+buildLocal key depsMVar pkg (Solver.Details vsn _) f localPath =
+  do  eitherOutline <- Outline.read localPath
+      case eitherOutline of
+        Left _ ->
+          do  Reporting.report key Reporting.DBroken
+              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+
+        Right (Outline.App _) ->
+          do  Reporting.report key Reporting.DBroken
+              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+
+        Right (Outline.Pkg (Outline.PkgOutline _ _ _ _ exposed deps _ _ _)) ->
+          do  allDeps <- readMVar depsMVar
+              directDeps <- traverse readMVar (Map.intersection allDeps deps)
+              case sequence directDeps of
+                Left _ ->
+                  do  Reporting.report key Reporting.DBroken
+                      return $ Left $ Nothing
+
+                Right directArtifacts ->
+                  do  let src = localPath </> "src"
+                      let foreignDeps = gatherForeignInterfaces directArtifacts
+                      let exposedDict = Map.fromKeys (\_ -> ()) (Outline.flattenExposed exposed)
+                      mvar <- newEmptyMVar
+                      mvars <- Map.traverseWithKey (const . fork . crawlModule foreignDeps mvar pkg src DocsNotNeeded) exposedDict
+                      putMVar mvar mvars
+                      mapM_ readMVar mvars
+                      maybeStatuses <- traverse readMVar =<< readMVar mvar
+                      case sequence maybeStatuses of
+                        Nothing ->
+                          do  Reporting.report key Reporting.DBroken
+                              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+
+                        Just statuses ->
+                          do  rmvar <- newEmptyMVar
+                              rmvars <- traverse (fork . compile pkg rmvar) statuses
+                              putMVar rmvar rmvars
+                              maybeResults <- traverse readMVar rmvars
+                              case sequence maybeResults of
+                                Nothing ->
+                                  do  Reporting.report key Reporting.DBroken
+                                      return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+
+                                Just results ->
+                                  let
+                                    ifaces = gatherInterfaces exposedDict results
+                                    objects = gatherObjects results
+                                    artifacts = Artifacts ifaces objects
+                                  in
+                                  do  Reporting.report key Reporting.DBuilt
                                       return (Right artifacts)
 
 
