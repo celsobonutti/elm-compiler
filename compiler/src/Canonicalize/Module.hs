@@ -50,7 +50,7 @@ canonicalize pkg ifaces modul@(Src.Module _ exports docs imports values _ _ bino
           Foreign.createInitialEnv home ifaces imports
 
       cvalues <- canonicalizeValues env values
-      ceffects <- Effects.canonicalize env values cunions effects
+      ceffects <- Effects.canonicalize (Src.getName modul) env values cunions caliases effects
       cexports <- canonicalizeExports values cunions caliases cbinops ceffects exports
 
       return $ Can.Module home cexports docs cvalues cunions caliases cbinops ceffects
@@ -248,8 +248,11 @@ checkExposed values unions aliases binops effects exposed =
             ok name region Can.ExportPort
 
           Just ports ->
-            Result.throw $ Error.ExportNotFound region Error.BadVar name $
-              ports ++ Map.keys values
+            if checkComponent effects name then
+              ok name region Can.ExportComponent
+            else
+              Result.throw $ Error.ExportNotFound region Error.BadVar name $
+                ports ++ Map.keys values
 
     Src.Operator region name ->
       if Map.member name binops then
@@ -288,6 +291,18 @@ checkPorts effects name =
 
     Can.Manager _ _ _ _ ->
       Just []
+
+    Can.Component _ ->
+      Just []
+
+
+checkComponent :: Can.Effects -> Name.Name -> Bool
+checkComponent effects name =
+  case effects of
+    Can.Component compDecl ->
+      Can._compCtor compDecl == name
+    _ ->
+      False
 
 
 ok :: Name.Name -> A.Region -> Can.Export -> Result i w (Dups.Dict (A.Located Can.Export))

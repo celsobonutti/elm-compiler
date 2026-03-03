@@ -126,6 +126,13 @@ addEffects home effects graph@(Opt.LocalGraph main nodes fields) =
     Can.Ports ports ->
       Map.foldrWithKey (addPort home) graph ports
 
+    Can.Component compDecl ->
+      let
+        ctorGlobal = Opt.Global home (Can._compCtor compDecl)
+        newNodes = Map.insert ctorGlobal (Opt.Component (Can._compCtor compDecl)) nodes
+      in
+      Opt.LocalGraph main newNodes fields
+
     Can.Manager _ _ _ manager ->
       let
         fx = Opt.Global home "$fx$"

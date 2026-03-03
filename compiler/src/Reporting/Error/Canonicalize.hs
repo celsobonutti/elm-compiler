@@ -54,6 +54,8 @@ data Error
   | DuplicatePattern DuplicatePatternContext Name.Name A.Region A.Region
   | EffectNotFound A.Region Name.Name
   | EffectFunctionNotFound A.Region Name.Name
+  | ComponentPropsNotFound A.Region Name.Name
+  | ComponentPropsNotParameterized A.Region Name.Name
   | ExportDuplicate Name.Name A.Region A.Region
   | ExportNotFound A.Region VarKind Name.Name [Name.Name]
   | ExportOpenAlias A.Region Name.Name
@@ -287,6 +289,28 @@ toReport source err =
           ,
             D.reflow $
               "But I cannot find `" ++ Name.toChars name ++ "` in this file!"
+          )
+
+    ComponentPropsNotFound region name ->
+      Report.Report "COMPONENT PROBLEM" region [] $
+        Code.toSnippet source region Nothing
+          (
+            D.reflow $
+              "I cannot find a type alias called `" ++ Name.toChars name ++ "` in this component module."
+          ,
+            D.reflow $
+              "A component module must define the Props type as a type alias."
+          )
+
+    ComponentPropsNotParameterized region name ->
+      Report.Report "COMPONENT PROBLEM" region [] $
+        Code.toSnippet source region Nothing
+          (
+            D.reflow $
+              "The `" ++ Name.toChars name ++ "` type in a component module must have exactly one type parameter (parentMsg)."
+          ,
+            D.reflow $
+              "I need it to look something like `type alias Props parentMsg = { ... }`"
           )
 
 

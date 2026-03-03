@@ -216,6 +216,9 @@ addGlobalHelp mode graph global state =
     Opt.Manager effectsType ->
       generateManager mode graph global effectsType state
 
+    Opt.Component ctorName ->
+      generateComponent mode graph global ctorName state
+
     Opt.Kernel chunks deps ->
       if isDebugger global && not (Mode.isDebug mode) then
         state
@@ -494,6 +497,54 @@ generateManagerHelp home effectsType =
         , generateLeaf home "subscription"
         ]
       )
+
+
+
+-- GENERATE COMPONENT
+
+
+generateComponent :: Mode.Mode -> Graph -> Opt.Global -> Name.Name -> State -> State
+generateComponent mode graph (Opt.Global home _) ctorName state =
+  let
+    dep name = Opt.Global home name
+    ref name = JS.Ref (JsName.fromGlobal home name)
+
+    deps =
+      [ dep "init"
+      , dep "update"
+      , dep "view"
+      , dep "subscriptions"
+      , dep "onPropsChange"
+      ]
+
+    specPairs =
+      [ ( Expr.generateField mode "init",            ref "init" )
+      , ( Expr.generateField mode "update",          ref "update" )
+      , ( Expr.generateField mode "view",            ref "view" )
+      , ( Expr.generateField mode "subscriptions",   ref "subscriptions" )
+      , ( Expr.generateField mode "onPropsChange",   ref "onPropsChange" )
+      ]
+
+    specName = JsName.fromGlobal home (Name.fromChars (Name.toChars ctorName ++ "$spec"))
+
+    specStmt =
+      JS.Var specName (JS.Object specPairs)
+
+    propsArg = JsName.fromLocal "props"
+
+    body =
+      JS.Return $
+        JS.Call (JS.Ref (JsName.makeA 2))
+          [ JS.Ref (JsName.fromKernel Name.virtualDom "component")
+          , JS.Ref specName
+          , JS.Ref propsArg
+          ]
+
+    ctorStmt =
+      JS.Var (JsName.fromGlobal home ctorName) $
+        JS.Function Nothing [propsArg] [ body ]
+  in
+  addStmt (List.foldl' (addGlobal mode graph) state deps) (JS.Block [specStmt, ctorStmt])
 
 
 

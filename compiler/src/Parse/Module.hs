@@ -135,6 +135,11 @@ checkEffects projectType ports effects =
       else
         Left (E.NoEffectsOutsideKernel region)
 
+    Component region compDecl ->
+      case ports of
+        []  -> Right (Src.Component region compDecl)
+        _:_ -> Left (E.UnexpectedPort region)
+
 
 
 categorizeDecls :: [A.Located Src.Value] -> [A.Located Src.Union] -> [A.Located Src.Alias] -> [Src.Port] -> [Decl.Decl] -> ( [A.Located Src.Value], [A.Located Src.Union], [A.Located Src.Alias], [Src.Port] )
@@ -248,6 +253,7 @@ data Effects
   = NoEffects A.Region
   | Ports A.Region
   | Manager A.Region Src.Manager
+  | Component A.Region Src.ComponentDecl
 
 
 chompHeader :: Parser E.Module (Maybe Header)
@@ -302,6 +308,25 @@ chompHeader =
               comment <- chompModuleDocCommentSpace
               return $ Just $
                 Header name (Manager (A.Region start effectEnd) manager) exports comment
+        ,
+          -- component module MyThing where { msg = Msg, props = Props } exposing (..)
+          do  Keyword.component_ E.Component
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              Keyword.module_ E.Component
+              effectEnd <- getPosition
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              name <- addLocation (Var.moduleName E.ModuleName)
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              Keyword.where_ E.Component
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              compDecl <- chompComponentDecl
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              Keyword.exposing_ E.Component
+              Space.chompAndCheckIndent E.ModuleSpace E.Component
+              exports <- addLocation (specialize (const E.Component) exposing)
+              comment <- chompModuleDocCommentSpace
+              return $ Just $
+                Header name (Component (A.Region start effectEnd) compDecl) exports comment
         ]
         -- default header
         Nothing
@@ -364,6 +389,55 @@ chompSubscription =
 spaces_em :: Parser E.Module ()
 spaces_em =
   Space.chompAndCheckIndent E.ModuleSpace E.Effect
+
+
+chompComponentDecl :: Parser E.Module Src.ComponentDecl
+chompComponentDecl =
+  do  word1 0x7B {- { -} E.Component
+      spaces_comp
+      oneOf E.Component
+        [ do  msgType <- chompMsg
+              spaces_comp
+              word1 0x2C {-,-} E.Component
+              spaces_comp
+              propsType <- chompProps
+              spaces_comp
+              word1 0x7D {-}-} E.Component
+              spaces_comp
+              return (Src.ComponentDecl msgType propsType)
+        , do  propsType <- chompProps
+              spaces_comp
+              word1 0x2C {-,-} E.Component
+              spaces_comp
+              msgType <- chompMsg
+              spaces_comp
+              word1 0x7D {-}-} E.Component
+              spaces_comp
+              return (Src.ComponentDecl msgType propsType)
+        ]
+
+
+chompMsg :: Parser E.Module (A.Located Name.Name)
+chompMsg =
+  do  Keyword.msg_ E.Component
+      spaces_comp
+      word1 0x3D {-=-} E.Component
+      spaces_comp
+      addLocation (Var.upper E.Component)
+
+
+chompProps :: Parser E.Module (A.Located Name.Name)
+chompProps =
+  do  Keyword.props_ E.Component
+      spaces_comp
+      word1 0x3D {-=-} E.Component
+      spaces_comp
+      addLocation (Var.upper E.Component)
+
+
+spaces_comp :: Parser E.Module ()
+spaces_comp =
+  Space.chompAndCheckIndent E.ModuleSpace E.Component
 
 
 

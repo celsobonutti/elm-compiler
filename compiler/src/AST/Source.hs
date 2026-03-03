@@ -14,6 +14,7 @@ module AST.Source
   , Port(..)
   , Effects(..)
   , Manager(..)
+  , ComponentDecl(..)
   , Docs(..)
   , Comment(..)
   , Exposing(..)
@@ -171,12 +172,19 @@ data Effects
   = NoEffects
   | Ports [Port]
   | Manager A.Region Manager
+  | Component A.Region ComponentDecl
 
 
 data Manager
   = Cmd (A.Located Name)
   | Sub (A.Located Name)
   | Fx (A.Located Name) (A.Located Name)
+
+
+data ComponentDecl = ComponentDecl
+  { _compMsg :: A.Located Name
+  , _compProps :: A.Located Name
+  }
 
 
 data Docs

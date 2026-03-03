@@ -22,13 +22,17 @@ import Type.Type (Type(..), Constraint(..), (==>), mkFlexVar, nameToRigid, never
 
 
 constrain :: Can.Module -> IO Constraint
-constrain (Can.Module home _ _ decls _ _ _ effects) =
+constrain (Can.Module home _ _ decls _ aliases _ effects) =
   case effects of
     Can.NoEffects ->
       constrainDecls decls CSaveTheEnvironment
 
     Can.Ports ports ->
       Map.foldrWithKey letPort (constrainDecls decls CSaveTheEnvironment) ports
+
+    Can.Component compDecl ->
+      letComponent home aliases compDecl =<<
+        constrainDecls decls CSaveTheEnvironment
 
     Can.Manager r0 r1 r2 manager ->
       case manager of
@@ -102,6 +106,25 @@ letSub home tipe constraint =
       let msg = VarN msgVar
       let subType = FunN (AppN home tipe [msg]) (AppN ModuleName.sub Name.sub [msg])
       let header = Map.singleton "subscription" (A.At A.zero subType)
+      return $ CLet [msgVar] [] header CTrue constraint
+
+
+letComponent :: ModuleName.Canonical -> Map.Map Name.Name Can.Alias -> Can.ComponentDecl -> Constraint -> IO Constraint
+letComponent home aliases compDecl constraint =
+  do  msgVar <- mkFlexVar
+      let msg = VarN msgVar
+      let propsName = Can._compProps compDecl
+      propsType <- case Map.lookup propsName aliases of
+        Just (Can.Alias vars tipe) ->
+          do  let freeVars = Map.fromList (zip vars [msg])
+              expanded <- Instantiate.fromSrcType freeVars tipe
+              let targs = zip vars (repeat msg)
+              return $ AliasN home propsName targs expanded
+        Nothing ->
+          return $ AppN home propsName [msg]
+      let nodeType = AppN ModuleName.virtualDom Name.node [msg]
+      let ctorType = propsType ==> nodeType
+      let header = Map.singleton (Can._compCtor compDecl) (A.At A.zero ctorType)
       return $ CLet [msgVar] [] header CTrue constraint
 
 

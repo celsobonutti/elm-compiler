@@ -27,6 +27,7 @@ module AST.Canonical
   , Effects(..)
   , Port(..)
   , Manager(..)
+  , ComponentDecl(..)
   )
   where
 
@@ -286,6 +287,7 @@ data Export
   | ExportUnionOpen
   | ExportUnionClosed
   | ExportPort
+  | ExportComponent
 
 
 
@@ -296,6 +298,7 @@ data Effects
   = NoEffects
   | Ports (Map.Map Name Port)
   | Manager A.Region A.Region A.Region Manager
+  | Component ComponentDecl
 
 
 data Port
@@ -307,6 +310,18 @@ data Manager
   = Cmd Name
   | Sub Name
   | Fx Name Name
+
+
+data ComponentDecl = ComponentDecl
+  { _compMsg :: Name             -- The component's Msg union type name
+  , _compProps :: Name           -- The component's Props type name
+  , _compInit :: A.Region        -- Region of init function
+  , _compUpdate :: A.Region      -- Region of update function
+  , _compView :: A.Region        -- Region of view function
+  , _compSubs :: A.Region        -- Region of subscriptions function
+  , _compPropsChange :: A.Region -- Region of onPropsChange function
+  , _compCtor :: Name            -- Derived constructor name (e.g., "datePicker")
+  }
 
 
 

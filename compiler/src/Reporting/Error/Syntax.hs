@@ -91,6 +91,7 @@ data Module
   | PortModuleExposing Exposing Row Col
   --
   | Effect Row Col
+  | Component Row Col
   --
   | FreshLine Row Col
   --
@@ -762,6 +763,21 @@ toParseErrorReport source modul =
             D.reflow $
               "This type of module is reserved for the @elm organization. It is used to\
               \ define certain effects, avoiding building them into the compiler."
+          )
+
+    Component row col ->
+      let
+        region = toRegion row col
+      in
+      Report.Report "BAD MODULE DECLARATION" region [] $
+        Code.toSnippet source region Nothing
+          (
+            D.reflow $
+              "I ran into a problem parsing this `component module` declaration:"
+          ,
+            D.reflow $
+              "A component module declaration should look like:\
+              \ component module MyComponent where { msg = Msg, props = Props } exposing (..)"
           )
 
     FreshLine row col ->

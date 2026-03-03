@@ -88,6 +88,10 @@ toEffectDups effects =
             (Dups.one "command" regionCmd (Env.TopLevel regionCmd))
             (Dups.one "subscription" regionSub (Env.TopLevel regionSub))
 
+    Src.Component _ _ ->
+      -- TODO: Component module canonicalization (Phase 2)
+      Dups.none
+
 
 
 -- ADD TYPES

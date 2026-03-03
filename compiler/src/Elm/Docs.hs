@@ -526,6 +526,10 @@ checkExport info name (A.At region export) =
           Result.ok $ \m ->
             m { _values = Map.insert name (Value comment tipe) (_values m) }
 
+    Can.ExportComponent ->
+      -- TODO: Component module docs (Phase 2+)
+      Result.ok id
+
 
 getComment :: A.Region -> Name.Name -> Info -> Result.Result i w E.DefProblem Comment
 getComment region name info =

@@ -156,6 +156,7 @@ data Node
   | Link Global
   | Cycle [Name] [(Name, Expr)] [Def] (Set.Set Global)
   | Manager EffectsType
+  | Component Name
   | Kernel [K.Chunk] (Set.Set Global)
   | PortIncoming Expr (Set.Set Global)
   | PortOutgoing Expr (Set.Set Global)
@@ -413,9 +414,10 @@ instance Binary Node where
       Link a               -> putWord8  5 >> put a
       Cycle a b c d        -> putWord8  6 >> put a >> put b >> put c >> put d
       Manager a            -> putWord8  7 >> put a
-      Kernel a b           -> putWord8  8 >> put a >> put b
-      PortIncoming a b     -> putWord8  9 >> put a >> put b
-      PortOutgoing a b     -> putWord8 10 >> put a >> put b
+      Component a          -> putWord8  8 >> put a
+      Kernel a b           -> putWord8  9 >> put a >> put b
+      PortIncoming a b     -> putWord8 10 >> put a >> put b
+      PortOutgoing a b     -> putWord8 11 >> put a >> put b
 
   get =
     do  word <- getWord8
@@ -428,9 +430,10 @@ instance Binary Node where
           5  -> liftM  Link get
           6  -> liftM4 Cycle get get get get
           7  -> liftM  Manager get
-          8  -> liftM2 Kernel get get
-          9  -> liftM2 PortIncoming get get
-          10 -> liftM2 PortOutgoing get get
+          8  -> liftM  Component get
+          9  -> liftM2 Kernel get get
+          10 -> liftM2 PortIncoming get get
+          11 -> liftM2 PortOutgoing get get
           _  -> fail "problem getting Opt.Node binary"
 
 

@@ -5,6 +5,7 @@ module Canonicalize.Effects
   )
   where
 
+import qualified Data.Char as Char
 import qualified Data.Foldable as F
 import qualified Data.Map as Map
 import qualified Data.Name as Name
@@ -33,12 +34,14 @@ type Result i w a =
 
 
 canonicalize
-  :: Env.Env
+  :: Name.Name
+  -> Env.Env
   -> [A.Located Src.Value]
   -> Map.Map Name.Name union
+  -> Map.Map Name.Name Can.Alias
   -> Src.Effects
   -> Result i w Can.Effects
-canonicalize env values unions effects =
+canonicalize moduleName env values unions aliases effects =
   case effects of
     Src.NoEffects ->
       Result.ok Can.NoEffects
@@ -46,6 +49,20 @@ canonicalize env values unions effects =
     Src.Ports ports ->
       do  pairs <- traverse (canonicalizePort env) ports
           return $ Can.Ports (Map.fromList pairs)
+
+    Src.Component region compDecl ->
+      let dict = Map.fromList (map toNameRegion values) in
+      Can.Component <$>
+        ( Can.ComponentDecl
+            <$> verifyEffectType (Src._compMsg compDecl) unions
+            <*> verifyPropsType (Src._compProps compDecl) aliases
+            <*> verifyManager region dict "init"
+            <*> verifyManager region dict "update"
+            <*> verifyManager region dict "view"
+            <*> verifyManager region dict "subscriptions"
+            <*> verifyManager region dict "onPropsChange"
+            <*> pure (deriveCtorName moduleName)
+        )
 
     Src.Manager region manager ->
       let dict = Map.fromList (map toNameRegion values) in
@@ -150,6 +167,30 @@ verifyManager tagRegion values name =
 
     Nothing ->
       Result.throw (Error.EffectFunctionNotFound tagRegion name)
+
+
+verifyPropsType :: A.Located Name.Name -> Map.Map Name.Name Can.Alias -> Result i w Name.Name
+verifyPropsType (A.At region name) aliases =
+  case Map.lookup name aliases of
+    Just (Can.Alias vars _) ->
+      if length vars == 1 then
+        Result.ok name
+      else
+        Result.throw (Error.ComponentPropsNotParameterized region name)
+
+    Nothing ->
+      Result.throw (Error.ComponentPropsNotFound region name)
+
+
+deriveCtorName :: Name.Name -> Name.Name
+deriveCtorName moduleName =
+  case Name.toChars moduleName of
+    [] -> moduleName
+    chars ->
+      let lastSegment = reverse $ takeWhile (/= '.') $ reverse chars
+      in case lastSegment of
+        [] -> moduleName
+        (c:rest) -> Name.fromChars (Char.toLower c : rest)
 
 
 

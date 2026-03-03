@@ -7,6 +7,7 @@ module Parse.Keyword
   , infix_, left_, right_, non_
   , module_, import_, exposing_, as_
   , effect_, where_, command_, subscription_
+  , component_, msg_, props_
   , k4, k5
   )
   where
@@ -139,6 +140,35 @@ subscription_ toError =
       let !s = P.State src pos12 end indent row (col + 12) in cok () s
     else
       eerr row col toError
+
+
+component_ :: (Row -> Col -> x) -> Parser x ()
+component_ toError =
+  P.Parser $ \(P.State src pos end indent row col) cok _ _ eerr ->
+    let !pos9 = plusPtr pos 9 in
+    if pos9 <= end
+      && P.unsafeIndex (        pos  ) == 0x63
+      && P.unsafeIndex (plusPtr pos 1) == 0x6F
+      && P.unsafeIndex (plusPtr pos 2) == 0x6D
+      && P.unsafeIndex (plusPtr pos 3) == 0x70
+      && P.unsafeIndex (plusPtr pos 4) == 0x6F
+      && P.unsafeIndex (plusPtr pos 5) == 0x6E
+      && P.unsafeIndex (plusPtr pos 6) == 0x65
+      && P.unsafeIndex (plusPtr pos 7) == 0x6E
+      && P.unsafeIndex (plusPtr pos 8) == 0x74
+      && Var.getInnerWidth pos9 end == 0
+    then
+      let !s = P.State src pos9 end indent row (col + 9) in cok () s
+    else
+      eerr row col toError
+
+
+msg_ :: (Row -> Col -> x) -> Parser x ()
+msg_ tx = k3 0x6D 0x73 0x67 tx
+
+
+props_ :: (Row -> Col -> x) -> Parser x ()
+props_ tx = k5 0x70 0x72 0x6F 0x70 0x73 tx
 
 
 
