@@ -128,10 +128,40 @@ addEffects home effects graph@(Opt.LocalGraph main nodes fields) =
 
     Can.Component compDecl ->
       let
+        -- Build encoder for each command's payload type
+        cmdResults = map (\(n, t) -> let (d, f, e) = Names.run (Port.toEncoder t)
+                                     in (n, d, f, e))
+                         (Can._compCommands compDecl)
+
+        -- Build decoder for each subscription's payload type
+        subResults = map (\(n, t) -> let (d, f, e) = Names.run (Port.toDecoder t)
+                                     in (n, d, f, e))
+                         (Can._compSubscriptions compDecl)
+
+        -- Collect field counts from encoders/decoders
+        allCmdFields = Map.unionsWith (+) (map (\(_, _, f, _) -> f) cmdResults)
+        allSubFields = Map.unionsWith (+) (map (\(_, _, f, _) -> f) subResults)
+
+        cmdExprs = map (\(n, _, _, e) -> (n, e)) cmdResults
+        subExprs = map (\(n, _, _, e) -> (n, e)) subResults
+
+        -- Create individual nodes for each command/subscription
+        -- (so they can be resolved as globals when referenced from Elm code)
+        cmdNodes = zipWith (\(_, payloadType) (n, deps, flds, encoder) ->
+            let hasPayload = case payloadType of { Can.TUnit -> False; _ -> True }
+            in (Opt.Global home n, Opt.ComponentCmd n hasPayload encoder deps, flds))
+            (Can._compCommands compDecl) cmdResults
+        subNodes = map (\(n, deps, flds, decoder) ->
+            (Opt.Global home n, Opt.ComponentSub n decoder deps, flds)) subResults
+
         ctorGlobal = Opt.Global home (Can._compCtor compDecl)
-        newNodes = Map.insert ctorGlobal (Opt.Component (Can._compCtor compDecl)) nodes
+        ctorNode = Opt.Component (Can._compCtor compDecl) cmdExprs subExprs (Can._compJsSource compDecl)
+
+        allNodes = Map.insert ctorGlobal ctorNode $
+                   foldr (\(g, n, _) m -> Map.insert g n m) nodes (cmdNodes ++ subNodes)
+        allFields = Map.unionsWith (+) (allCmdFields : allSubFields : [fields])
       in
-      Opt.LocalGraph main newNodes fields
+      Opt.LocalGraph main allNodes allFields
 
     Can.Manager _ _ _ manager ->
       let

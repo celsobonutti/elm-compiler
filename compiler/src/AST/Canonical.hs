@@ -53,6 +53,7 @@ So it is clear why the data is kept around.
 
 import Control.Monad (liftM, liftM2, liftM3, liftM4, replicateM)
 import Data.Binary
+import qualified Data.ByteString as BS
 import qualified Data.List as List
 import qualified Data.Map as Map
 import Data.Name (Name)
@@ -321,6 +322,9 @@ data ComponentDecl = ComponentDecl
   , _compSubs :: A.Region        -- Region of subscriptions function
   , _compPropsChange :: A.Region -- Region of onPropsChange function
   , _compCtor :: Name            -- Derived constructor name (e.g., "datePicker")
+  , _compCommands :: [(Name, Type)]      -- (cmdName, payloadType) for component commands
+  , _compSubscriptions :: [(Name, Type)] -- (subName, payloadType) for component subscriptions
+  , _compJsSource :: Maybe BS.ByteString -- Raw .elm.js file content (Nothing if no effects)
   }
 
 

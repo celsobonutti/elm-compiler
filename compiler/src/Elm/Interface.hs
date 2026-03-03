@@ -73,9 +73,11 @@ data Binop =
 
 fromModule :: Pkg.Name -> Can.Module -> Map.Map Name.Name Can.Annotation -> Interface
 fromModule home (Can.Module _ exports _ _ unions aliases binops _) annotations =
+  let values = restrict exports annotations
+  in
   Interface
     { _home = home
-    , _values = restrict exports annotations
+    , _values = values
     , _unions = restrictUnions exports unions
     , _aliases = restrictAliases exports aliases
     , _binops = restrict exports (Map.map (toOp annotations) binops)

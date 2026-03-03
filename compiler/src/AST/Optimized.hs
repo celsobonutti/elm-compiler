@@ -22,6 +22,7 @@ module AST.Optimized
 
 import Control.Monad (liftM, liftM2, liftM3, liftM4)
 import Data.Binary (Binary, get, put, getWord8, putWord8)
+import qualified Data.ByteString as BS
 import qualified Data.Map as Map
 import qualified Data.Name as Name
 import Data.Name (Name)
@@ -156,7 +157,12 @@ data Node
   | Link Global
   | Cycle [Name] [(Name, Expr)] [Def] (Set.Set Global)
   | Manager EffectsType
-  | Component Name
+  | Component Name [(Name, Expr)] [(Name, Expr)] (Maybe BS.ByteString)
+    -- ctor, commands [(name, encoder)], subscriptions [(name, decoder)], jsSource
+  | ComponentCmd Name Bool Expr (Set.Set Global)
+    -- cmdName, hasPayload, encoder, deps
+  | ComponentSub Name Expr (Set.Set Global)
+    -- subName, decoder, deps
   | Kernel [K.Chunk] (Set.Set Global)
   | PortIncoming Expr (Set.Set Global)
   | PortOutgoing Expr (Set.Set Global)
@@ -414,10 +420,12 @@ instance Binary Node where
       Link a               -> putWord8  5 >> put a
       Cycle a b c d        -> putWord8  6 >> put a >> put b >> put c >> put d
       Manager a            -> putWord8  7 >> put a
-      Component a          -> putWord8  8 >> put a
+      Component a b c d    -> putWord8  8 >> put a >> put b >> put c >> put d
       Kernel a b           -> putWord8  9 >> put a >> put b
       PortIncoming a b     -> putWord8 10 >> put a >> put b
       PortOutgoing a b     -> putWord8 11 >> put a >> put b
+      ComponentCmd a b c d -> putWord8 12 >> put a >> put b >> put c >> put d
+      ComponentSub a b c   -> putWord8 13 >> put a >> put b >> put c
 
   get =
     do  word <- getWord8
@@ -430,10 +438,12 @@ instance Binary Node where
           5  -> liftM  Link get
           6  -> liftM4 Cycle get get get get
           7  -> liftM  Manager get
-          8  -> liftM  Component get
+          8  -> liftM4 Component get get get get
           9  -> liftM2 Kernel get get
           10 -> liftM2 PortIncoming get get
           11 -> liftM2 PortOutgoing get get
+          12 -> liftM4 ComponentCmd get get get get
+          13 -> liftM3 ComponentSub get get get
           _  -> fail "problem getting Opt.Node binary"
 
 

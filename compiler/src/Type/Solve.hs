@@ -96,7 +96,10 @@ solve env rank pools state constraint =
                       Error.typeReplace expectation expectedType
 
     CLocal region name expectation ->
-      do  actual <- makeCopy rank pools (env ! name)
+      do  let val = case Map.lookup name env of
+                      Just v -> v
+                      Nothing -> error ("CLocal: name not in env: " ++ Name.toChars name)
+          actual <- makeCopy rank pools val
           expected <- expectedToVariable rank pools expectation
           answer <- Unify.unify actual expected
           case answer of

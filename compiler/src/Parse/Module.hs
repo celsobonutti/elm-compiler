@@ -136,9 +136,7 @@ checkEffects projectType ports effects =
         Left (E.NoEffectsOutsideKernel region)
 
     Component region compDecl ->
-      case ports of
-        []  -> Right (Src.Component region compDecl)
-        _:_ -> Left (E.UnexpectedPort region)
+      Right (Src.Component region compDecl ports)
 
 
 

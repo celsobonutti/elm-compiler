@@ -15,6 +15,7 @@ module Elm.ModuleName
   , platform, cmd, sub
   , debug
   , virtualDom
+  , browserComponent
   , jsonDecode, jsonEncode
   , webgl, texture, vector2, vector3, vector4, matrix4
   )
@@ -233,6 +234,11 @@ debug = Canonical Pkg.core Name.debug
 {-# NOINLINE virtualDom #-}
 virtualDom :: Canonical
 virtualDom = Canonical Pkg.virtualDom Name.virtualDom
+
+
+{-# NOINLINE browserComponent #-}
+browserComponent :: Canonical
+browserComponent = Canonical Pkg.browser "Browser.Component"
 
 
 

@@ -5,6 +5,7 @@ module Type.Constrain.Module
   where
 
 
+import Data.Foldable (foldrM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Name as Name
 
@@ -111,21 +112,59 @@ letSub home tipe constraint =
 
 letComponent :: ModuleName.Canonical -> Map.Map Name.Name Can.Alias -> Can.ComponentDecl -> Constraint -> IO Constraint
 letComponent home aliases compDecl constraint =
-  do  msgVar <- mkFlexVar
-      let msg = VarN msgVar
+  do  -- Each entry gets its own CLet with its own parentMsg flex var,
+      -- so that toAnnotation's getVarNames mark doesn't bleed across entries.
+
+      -- Wrap inner constraint with subscription CLets (innermost first)
+      withSubs <- foldrM (addSubLet home compDecl) constraint (Can._compSubscriptions compDecl)
+
+      -- Wrap with command CLets
+      withCmds <- foldrM (addCmdLet home compDecl) withSubs (Can._compCommands compDecl)
+
+      -- Wrap with constructor CLet (outermost)
+      parentMsgVar <- mkFlexVar
+      let parentMsg = VarN parentMsgVar
       let propsName = Can._compProps compDecl
       propsType <- case Map.lookup propsName aliases of
         Just (Can.Alias vars tipe) ->
-          do  let freeVars = Map.fromList (zip vars [msg])
+          do  let freeVars = Map.fromList (zip vars [parentMsg])
               expanded <- Instantiate.fromSrcType freeVars tipe
-              let targs = zip vars (repeat msg)
+              let targs = zip vars (repeat parentMsg)
               return $ AliasN home propsName targs expanded
         Nothing ->
-          return $ AppN home propsName [msg]
-      let nodeType = AppN ModuleName.virtualDom Name.node [msg]
+          return $ AppN home propsName [parentMsg]
+      let nodeType = AppN ModuleName.virtualDom Name.node [parentMsg]
       let ctorType = propsType ==> nodeType
       let header = Map.singleton (Can._compCtor compDecl) (A.At A.zero ctorType)
-      return $ CLet [msgVar] [] header CTrue constraint
+      return $ CLet [parentMsgVar] [] header CTrue withCmds
+
+
+addCmdLet :: ModuleName.Canonical -> Can.ComponentDecl -> (Name.Name, Can.Type) -> Constraint -> IO Constraint
+addCmdLet home compDecl (cmdName, payloadCanType) constraint =
+  do  pmVar <- mkFlexVar
+      let pm = VarN pmVar
+      let msgType = AppN home (Can._compMsg compDecl) []
+      let componentMsgType = AppN ModuleName.browserComponent "ComponentMsg" [msgType, pm]
+      let cmdType = AppN ModuleName.cmd Name.cmd [componentMsgType]
+      payload <- Instantiate.fromSrcType Map.empty payloadCanType
+      let fnType = case payloadCanType of
+            Can.TUnit -> cmdType
+            _         -> FunN payload cmdType
+      let header = Map.singleton cmdName (A.At A.zero fnType)
+      return $ CLet [pmVar] [] header CTrue constraint
+
+
+addSubLet :: ModuleName.Canonical -> Can.ComponentDecl -> (Name.Name, Can.Type) -> Constraint -> IO Constraint
+addSubLet home compDecl (subName, payloadCanType) constraint =
+  do  pmVar <- mkFlexVar
+      let pm = VarN pmVar
+      let msgType = AppN home (Can._compMsg compDecl) []
+      let componentMsgType = AppN ModuleName.browserComponent "ComponentMsg" [msgType, pm]
+      let subType = AppN ModuleName.sub Name.sub [componentMsgType]
+      payload <- Instantiate.fromSrcType Map.empty payloadCanType
+      let taggerType = FunN payload msgType
+      let header = Map.singleton subName (A.At A.zero (FunN taggerType subType))
+      return $ CLet [pmVar] [] header CTrue constraint
 
 
 constrainEffects :: ModuleName.Canonical -> A.Region -> A.Region -> A.Region -> Can.Manager -> IO Constraint

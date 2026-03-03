@@ -172,7 +172,7 @@ data Effects
   = NoEffects
   | Ports [Port]
   | Manager A.Region Manager
-  | Component A.Region ComponentDecl
+  | Component A.Region ComponentDecl [Port]
 
 
 data Manager

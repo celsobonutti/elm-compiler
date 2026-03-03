@@ -8,6 +8,7 @@ module Generate.JavaScript
 
 
 import Prelude hiding (cycle, print)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as B
 import qualified Data.List as List
 import Data.Map ((!))
@@ -216,8 +217,8 @@ addGlobalHelp mode graph global state =
     Opt.Manager effectsType ->
       generateManager mode graph global effectsType state
 
-    Opt.Component ctorName ->
-      generateComponent mode graph global ctorName state
+    Opt.Component ctorName cmds subs jsSource ->
+      generateComponent mode graph global ctorName cmds subs jsSource state
 
     Opt.Kernel chunks deps ->
       if isDebugger global && not (Mode.isDebug mode) then
@@ -233,6 +234,16 @@ addGlobalHelp mode graph global state =
     Opt.Box ->
       addStmt (addGlobal mode graph state identity) (
         generateBox mode global
+      )
+
+    Opt.ComponentCmd cmdName hasPayload encoder deps ->
+      addStmt (addDeps deps state) (
+        generateComponentCmd mode global cmdName hasPayload encoder
+      )
+
+    Opt.ComponentSub subName decoder deps ->
+      addStmt (addDeps deps state) (
+        generateComponentSub mode global subName decoder
       )
 
     Opt.PortIncoming decoder deps ->
@@ -503,8 +514,8 @@ generateManagerHelp home effectsType =
 -- GENERATE COMPONENT
 
 
-generateComponent :: Mode.Mode -> Graph -> Opt.Global -> Name.Name -> State -> State
-generateComponent mode graph (Opt.Global home _) ctorName state =
+generateComponent :: Mode.Mode -> Graph -> Opt.Global -> Name.Name -> [(Name.Name, Opt.Expr)] -> [(Name.Name, Opt.Expr)] -> Maybe BS.ByteString -> State -> State
+generateComponent mode graph (Opt.Global home _) ctorName _cmds _subs jsSource state =
   let
     dep name = Opt.Global home name
     ref name = JS.Ref (JsName.fromGlobal home name)
@@ -525,10 +536,37 @@ generateComponent mode graph (Opt.Global home _) ctorName state =
       , ( Expr.generateField mode "onPropsChange",   ref "onPropsChange" )
       ]
 
+    -- If there is co-located JS source, inline it as an IIFE and add setup/teardown to spec
+    jsName = JsName.fromGlobal home (Name.fromChars (Name.toChars ctorName ++ "$js"))
+
+    jsStmts = case jsSource of
+      Nothing -> []
+      Just src ->
+        let
+          -- Strip "export " prefixes and wrap in an IIFE:
+          -- var <module>$<ctor>$js = (function() { <source>; return { setup: setup, teardown: teardown }; })();
+          strippedSrc = stripExportKeyword src
+          iifeBody =
+            B.byteString strippedSrc
+            <> "\nreturn { setup: typeof setup !== 'undefined' ? setup : undefined"
+            <> ", teardown: typeof teardown !== 'undefined' ? teardown : undefined };"
+          iife = "var " <> JsName.toBuilder jsName <> " = (function() {\n" <> iifeBody <> "\n})();\n"
+        in
+        [iife]
+
+    jsPairs = case jsSource of
+      Nothing -> []
+      Just _ ->
+        [ ( Expr.generateField mode "setup",    JS.Access (JS.Ref jsName) (JsName.fromLocal "setup") )
+        , ( Expr.generateField mode "teardown", JS.Access (JS.Ref jsName) (JsName.fromLocal "teardown") )
+        ]
+
+    allSpecPairs = specPairs ++ jsPairs
+
     specName = JsName.fromGlobal home (Name.fromChars (Name.toChars ctorName ++ "$spec"))
 
     specStmt =
-      JS.Var specName (JS.Object specPairs)
+      JS.Var specName (JS.Object allSpecPairs)
 
     propsArg = JsName.fromLocal "props"
 
@@ -543,8 +581,70 @@ generateComponent mode graph (Opt.Global home _) ctorName state =
     ctorStmt =
       JS.Var (JsName.fromGlobal home ctorName) $
         JS.Function Nothing [propsArg] [ body ]
+
+    stmtBuilder = JS.stmtToBuilder (JS.Block [specStmt, ctorStmt])
+    allBuilders = jsStmts ++ [stmtBuilder]
   in
-  addStmt (List.foldl' (addGlobal mode graph) state deps) (JS.Block [specStmt, ctorStmt])
+  List.foldl' addBuilder (List.foldl' (addGlobal mode graph) state deps)
+    allBuilders
+
+
+generateComponentCmd :: Mode.Mode -> Opt.Global -> Name.Name -> Bool -> Opt.Expr -> JS.Stmt
+generateComponentCmd mode (Opt.Global home name) cmdName hasPayload encoder =
+  if hasPayload then
+    -- function(value) { return _VirtualDom_componentCmd("name", encoder(value)); }
+    let
+      valueArg = JsName.fromLocal "value"
+      encoderExpr = Expr.codeToExpr (Expr.generate mode encoder)
+      cmdCall =
+        JS.Call (JS.Ref (JsName.fromKernel Name.virtualDom "componentCmd"))
+          [ JS.String (Name.toBuilder cmdName)
+          , JS.Call encoderExpr [JS.Ref valueArg]
+          ]
+    in
+    JS.Var (JsName.fromGlobal home name) $
+      JS.Function Nothing [valueArg] [JS.Return cmdCall]
+  else
+    -- _VirtualDom_componentCmd("name", encoder(0))
+    let
+      encoderExpr = Expr.codeToExpr (Expr.generate mode encoder)
+    in
+    JS.Var (JsName.fromGlobal home name) $
+      JS.Call (JS.Ref (JsName.fromKernel Name.virtualDom "componentCmd"))
+        [ JS.String (Name.toBuilder cmdName)
+        , JS.Call encoderExpr [JS.Int 0]
+        ]
+
+
+generateComponentSub :: Mode.Mode -> Opt.Global -> Name.Name -> Opt.Expr -> JS.Stmt
+generateComponentSub mode (Opt.Global home name) subName decoder =
+  -- function(tagger) { return _VirtualDom_componentSub("name", decoder, tagger); }
+  let
+    taggerArg = JsName.fromLocal "tagger"
+    decoderExpr = Expr.codeToExpr (Expr.generate mode decoder)
+  in
+  JS.Var (JsName.fromGlobal home name) $
+    JS.Function Nothing [taggerArg]
+      [ JS.Return $
+          JS.Call (JS.Ref (JsName.fromKernel Name.virtualDom "componentSub"))
+            [ JS.String (Name.toBuilder subName)
+            , decoderExpr
+            , JS.Ref taggerArg
+            ]
+      ]
+
+
+stripExportKeyword :: BS.ByteString -> BS.ByteString
+stripExportKeyword src =
+  -- Simple line-by-line stripping of "export " prefix
+  let
+    ls = BS.split 0x0A src  -- split on newline
+    stripLine line =
+      case BS.stripPrefix "export " line of
+        Just rest -> rest
+        Nothing   -> line
+  in
+  BS.intercalate "\n" (map stripLine ls)
 
 
 

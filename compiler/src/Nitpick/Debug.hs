@@ -29,7 +29,9 @@ nodeHasDebug node =
     Opt.Link _                  -> False
     Opt.Cycle _ vs fs _         -> any (hasDebug . snd) vs || any defHasDebug fs
     Opt.Manager _               -> False
-    Opt.Component _             -> False
+    Opt.Component _ _ _ _       -> False
+    Opt.ComponentCmd _ _ expr _ -> hasDebug expr
+    Opt.ComponentSub _ expr _   -> hasDebug expr
     Opt.Kernel _ _              -> False
     Opt.PortIncoming expr _     -> hasDebug expr
     Opt.PortOutgoing expr _     -> hasDebug expr

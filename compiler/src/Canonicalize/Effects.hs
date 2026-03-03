@@ -5,6 +5,7 @@ module Canonicalize.Effects
   )
   where
 
+import qualified Data.ByteString as BS
 import qualified Data.Char as Char
 import qualified Data.Foldable as F
 import qualified Data.Map as Map
@@ -19,6 +20,8 @@ import qualified Elm.ModuleName as ModuleName
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error.Canonicalize as Error
 import qualified Reporting.Result as Result
+import qualified System.Directory as Dir
+import System.IO.Unsafe (unsafePerformIO)
 
 
 
@@ -35,13 +38,14 @@ type Result i w a =
 
 canonicalize
   :: Name.Name
+  -> Maybe FilePath
   -> Env.Env
   -> [A.Located Src.Value]
   -> Map.Map Name.Name union
   -> Map.Map Name.Name Can.Alias
   -> Src.Effects
   -> Result i w Can.Effects
-canonicalize moduleName env values unions aliases effects =
+canonicalize moduleName maybePath env values unions aliases effects =
   case effects of
     Src.NoEffects ->
       Result.ok Can.NoEffects
@@ -50,19 +54,38 @@ canonicalize moduleName env values unions aliases effects =
       do  pairs <- traverse (canonicalizePort env) ports
           return $ Can.Ports (Map.fromList pairs)
 
-    Src.Component region compDecl ->
-      let dict = Map.fromList (map toNameRegion values) in
-      Can.Component <$>
-        ( Can.ComponentDecl
-            <$> verifyEffectType (Src._compMsg compDecl) unions
-            <*> verifyPropsType (Src._compProps compDecl) aliases
-            <*> verifyManager region dict "init"
-            <*> verifyManager region dict "update"
-            <*> verifyManager region dict "view"
-            <*> verifyManager region dict "subscriptions"
-            <*> verifyManager region dict "onPropsChange"
-            <*> pure (deriveCtorName moduleName)
-        )
+    Src.Component region compDecl ports ->
+      let
+        dict = Map.fromList (map toNameRegion values)
+        msgName = A.toValue (Src._compMsg compDecl)
+        standardFuncs = ["init", "update", "view", "subscriptions", "onPropsChange"]
+      in
+      do  msg <- verifyEffectType (Src._compMsg compDecl) unions
+          props <- verifyPropsType (Src._compProps compDecl) aliases
+          initR <- verifyManager region dict "init"
+          updateR <- verifyManager region dict "update"
+          viewR <- verifyManager region dict "view"
+          subsR <- verifyManager region dict "subscriptions"
+          propsChangeR <- verifyManager region dict "onPropsChange"
+          let ctor = deriveCtorName moduleName
+
+          -- Scan for component commands and subscriptions from both:
+          -- 1. Annotation-only declarations (parsed as ports)
+          -- 2. Regular value declarations with effect signatures
+          let otherValues = filter (isNotStandardFunc standardFuncs) values
+          valueEffects <- traverse (detectComponentEffect env msgName) otherValues
+          portEffects <- traverse (detectComponentPortEffect env msgName) ports
+          let cmds = [(n, t) | Just (CompCmd n t) <- valueEffects ++ portEffects]
+          let subs = [(n, t) | Just (CompSub n t) <- valueEffects ++ portEffects]
+
+          -- Read .elm.js file if there are commands or subscriptions
+          jsSource <- if null cmds && null subs
+            then Result.ok Nothing
+            else readElmJsFile region maybePath cmds subs
+
+          return $ Can.Component $ Can.ComponentDecl
+            msg props initR updateR viewR subsR propsChangeR ctor
+            cmds subs jsSource
 
     Src.Manager region manager ->
       let dict = Map.fromList (map toNameRegion values) in
@@ -191,6 +214,165 @@ deriveCtorName moduleName =
       in case lastSegment of
         [] -> moduleName
         (c:rest) -> Name.fromChars (Char.toLower c : rest)
+
+
+
+-- DETECT COMPONENT EFFECTS
+
+
+data ComponentEffect
+  = CompCmd Name.Name Can.Type    -- command name and payload type
+  | CompSub Name.Name Can.Type    -- subscription name and payload type
+
+
+isNotStandardFunc :: [Name.Name] -> A.Located Src.Value -> Bool
+isNotStandardFunc standard (A.At _ (Src.Value (A.At _ name) _ _ _)) =
+  not (elem name standard)
+
+
+detectComponentEffect
+  :: Env.Env
+  -> Name.Name
+  -> A.Located Src.Value
+  -> Result i w (Maybe ComponentEffect)
+detectComponentEffect env msgName (A.At _ (Src.Value (A.At region name) _ _ maybeTipe)) =
+  case maybeTipe of
+    Nothing ->
+      Result.ok Nothing
+
+    Just srcType ->
+      do  (Can.Forall _ ctipe) <- Type.toAnnotation env srcType
+          let dealiased = Type.deepDealias ctipe
+          case classifyComponentEffect msgName dealiased of
+            Nothing ->
+              Result.ok Nothing
+
+            Just (CmdEffect payloadType) ->
+              case checkPayload payloadType of
+                Right () ->
+                  Result.ok (Just (CompCmd name payloadType))
+                Left (badType, err) ->
+                  Result.throw (Error.PortPayloadInvalid region name badType err)
+
+            Just (SubEffect payloadType) ->
+              case checkPayload payloadType of
+                Right () ->
+                  Result.ok (Just (CompSub name payloadType))
+                Left (badType, err) ->
+                  Result.throw (Error.PortPayloadInvalid region name badType err)
+
+
+detectComponentPortEffect
+  :: Env.Env
+  -> Name.Name
+  -> Src.Port
+  -> Result i w (Maybe ComponentEffect)
+detectComponentPortEffect env msgName (Src.Port (A.At region name) srcType) =
+  do  (Can.Forall _ ctipe) <- Type.toAnnotation env srcType
+      let dealiased = Type.deepDealias ctipe
+      case classifyComponentEffect msgName dealiased of
+        Nothing ->
+          Result.ok Nothing
+
+        Just (CmdEffect payloadType) ->
+          case checkPayload payloadType of
+            Right () ->
+              Result.ok (Just (CompCmd name payloadType))
+            Left (badType, err) ->
+              Result.throw (Error.PortPayloadInvalid region name badType err)
+
+        Just (SubEffect payloadType) ->
+          case checkPayload payloadType of
+            Right () ->
+              Result.ok (Just (CompSub name payloadType))
+            Left (badType, err) ->
+              Result.throw (Error.PortPayloadInvalid region name badType err)
+
+
+data EffectKind
+  = CmdEffect Can.Type    -- payload type for command
+  | SubEffect Can.Type    -- payload type for subscription
+
+
+-- Classify a function type as a component command, subscription, or neither.
+-- Command pattern: payloadType -> Cmd (ComponentMsg Msg parentMsg)
+-- Zero-arg command: Cmd (ComponentMsg Msg parentMsg)
+-- Subscription pattern: (payloadType -> Msg) -> Sub (ComponentMsg Msg parentMsg)
+classifyComponentEffect :: Name.Name -> Can.Type -> Maybe EffectKind
+classifyComponentEffect msgName tipe =
+  case tipe of
+    Can.TLambda argType (Can.TType retHome retName [componentMsgType]) ->
+      if retHome == ModuleName.cmd && retName == Name.cmd && isComponentMsgType msgName componentMsgType
+      then
+        -- Command: someType -> Cmd (ComponentMsg Msg parentMsg)
+        Just (CmdEffect argType)
+      else if retHome == ModuleName.sub && retName == Name.sub && isComponentMsgType msgName componentMsgType
+      then
+        -- Subscription: (someType -> Msg) -> Sub (ComponentMsg Msg parentMsg)
+        case argType of
+          Can.TLambda payloadType msgResult ->
+            if isLocalMsgType msgName msgResult
+            then Just (SubEffect payloadType)
+            else Nothing
+          _ ->
+            Nothing
+      else
+        Nothing
+
+    -- Zero-argument command: Cmd (ComponentMsg Msg parentMsg)
+    Can.TType retHome retName [componentMsgType]
+      | retHome == ModuleName.cmd && retName == Name.cmd && isComponentMsgType msgName componentMsgType ->
+        Just (CmdEffect Can.TUnit)
+
+    _ ->
+      Nothing
+
+
+-- Check if a type is `ComponentMsg Msg parentMsg` where Msg is the component's msg type
+isComponentMsgType :: Name.Name -> Can.Type -> Bool
+isComponentMsgType msgName tipe =
+  case tipe of
+    Can.TType home name [msgArg, _parentMsgArg] ->
+      home == ModuleName.browserComponent && name == "ComponentMsg" && isLocalMsgType msgName msgArg
+    Can.TAlias home name _ _ ->
+      home == ModuleName.browserComponent && name == "ComponentMsg"
+    _ ->
+      False
+
+
+-- Check if a type refers to the component's local Msg type
+isLocalMsgType :: Name.Name -> Can.Type -> Bool
+isLocalMsgType msgName tipe =
+  case tipe of
+    Can.TType _ name [] -> name == msgName
+    _ -> False
+
+
+-- READ .elm.js FILE
+
+
+readElmJsFile
+  :: A.Region
+  -> Maybe FilePath
+  -> [(Name.Name, Can.Type)]
+  -> [(Name.Name, Can.Type)]
+  -> Result i w (Maybe BS.ByteString)
+readElmJsFile region maybePath _cmds _subs =
+  case maybePath of
+    Nothing ->
+      -- No file path available (e.g. REPL), skip .elm.js reading
+      Result.ok Nothing
+
+    Just elmPath ->
+      let
+        jsPath = elmPath ++ ".js"
+        exists = unsafePerformIO (Dir.doesFileExist jsPath)
+      in
+      if exists then
+        let content = unsafePerformIO (BS.readFile jsPath)
+        in Result.ok (Just content)
+      else
+        Result.throw (Error.ComponentJsFileMissing region (Name.fromChars jsPath))
 
 
 

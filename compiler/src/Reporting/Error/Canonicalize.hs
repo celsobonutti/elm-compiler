@@ -77,6 +77,7 @@ data Error
   | TupleLargerThanThree A.Region
   | TypeVarsUnboundInUnion A.Region Name.Name [Name.Name] (Name.Name, A.Region) [(Name.Name, A.Region)]
   | TypeVarsMessedUpInAlias A.Region Name.Name [Name.Name] [(Name.Name, A.Region)] [(Name.Name, A.Region)]
+  | ComponentJsFileMissing A.Region Name.Name
 
 
 data BadArityContext
@@ -311,6 +312,17 @@ toReport source err =
           ,
             D.reflow $
               "I need it to look something like `type alias Props parentMsg = { ... }`"
+          )
+
+    ComponentJsFileMissing region jsPath ->
+      Report.Report "MISSING JS FILE" region [] $
+        Code.toSnippet source region Nothing
+          (
+            D.reflow $
+              "This component module declares commands or subscriptions, but I cannot find the co-located JavaScript file at `" ++ Name.toChars jsPath ++ "`."
+          ,
+            D.reflow $
+              "Create a `.elm.js` file next to this `.elm` file that exports `setup` and `teardown` functions."
           )
 
 

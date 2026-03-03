@@ -40,8 +40,8 @@ type Result i w a =
 -- MODULES
 
 
-canonicalize :: Pkg.Name -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Result i [W.Warning] Can.Module
-canonicalize pkg ifaces modul@(Src.Module _ exports docs imports values _ _ binops effects) =
+canonicalize :: Pkg.Name -> Maybe FilePath -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Result i [W.Warning] Can.Module
+canonicalize pkg maybePath ifaces modul@(Src.Module _ exports docs imports values _ _ binops effects) =
   do  let home = ModuleName.Canonical pkg (Src.getName modul)
       let cbinops = Map.fromList (map canonicalizeBinop binops)
 
@@ -50,7 +50,7 @@ canonicalize pkg ifaces modul@(Src.Module _ exports docs imports values _ _ bino
           Foreign.createInitialEnv home ifaces imports
 
       cvalues <- canonicalizeValues env values
-      ceffects <- Effects.canonicalize (Src.getName modul) env values cunions caliases effects
+      ceffects <- Effects.canonicalize (Src.getName modul) maybePath env values cunions caliases effects
       cexports <- canonicalizeExports values cunions caliases cbinops ceffects exports
 
       return $ Can.Module home cexports docs cvalues cunions caliases cbinops ceffects
@@ -292,8 +292,9 @@ checkPorts effects name =
     Can.Manager _ _ _ _ ->
       Just []
 
-    Can.Component _ ->
-      Just []
+    Can.Component compDecl ->
+      let names = map fst (Can._compCommands compDecl) ++ map fst (Can._compSubscriptions compDecl)
+      in if elem name names then Nothing else Just names
 
 
 checkComponent :: Can.Effects -> Name.Name -> Bool

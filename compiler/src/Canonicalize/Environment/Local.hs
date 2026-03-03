@@ -88,9 +88,12 @@ toEffectDups effects =
             (Dups.one "command" regionCmd (Env.TopLevel regionCmd))
             (Dups.one "subscription" regionSub (Env.TopLevel regionSub))
 
-    Src.Component _ _ ->
-      -- TODO: Component module canonicalization (Phase 2)
-      Dups.none
+    Src.Component _ _ ports ->
+      let
+        addPort dict (Src.Port (A.At region name) _) =
+          Dups.insert name region (Env.TopLevel region) dict
+      in
+      List.foldl' addPort Dups.none ports
 
 
 

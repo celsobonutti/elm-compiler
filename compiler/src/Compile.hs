@@ -2,6 +2,7 @@
 module Compile
   ( Artifacts(..)
   , compile
+  , compileWithPath
   )
   where
 
@@ -41,7 +42,12 @@ data Artifacts =
 
 compile :: Pkg.Name -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Either E.Error Artifacts
 compile pkg ifaces modul =
-  do  canonical   <- canonicalize pkg ifaces modul
+  compileWithPath pkg Nothing ifaces modul
+
+
+compileWithPath :: Pkg.Name -> Maybe FilePath -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Either E.Error Artifacts
+compileWithPath pkg maybePath ifaces modul =
+  do  canonical   <- canonicalize pkg maybePath ifaces modul
       annotations <- typeCheck modul canonical
       ()          <- nitpick canonical
       objects     <- optimize modul annotations canonical
@@ -52,9 +58,9 @@ compile pkg ifaces modul =
 -- PHASES
 
 
-canonicalize :: Pkg.Name -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Either E.Error Can.Module
-canonicalize pkg ifaces modul =
-  case snd $ R.run $ Canonicalize.canonicalize pkg ifaces modul of
+canonicalize :: Pkg.Name -> Maybe FilePath -> Map.Map ModuleName.Raw I.Interface -> Src.Module -> Either E.Error Can.Module
+canonicalize pkg maybePath ifaces modul =
+  case snd $ R.run $ Canonicalize.canonicalize pkg maybePath ifaces modul of
     Right canonical ->
       Right canonical
 
