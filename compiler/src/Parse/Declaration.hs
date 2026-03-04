@@ -79,15 +79,11 @@ valueDecl maybeDocs start =
               [
                 do  word1 0x3A {-:-} E.DeclDefEquals
                     Space.chompAndCheckIndent E.DeclDefSpace E.DeclDefIndentType
-                    (tipe, endPos) <- specialize E.DeclDefType Type.expression
+                    (tipe, _) <- specialize E.DeclDefType Type.expression
                     Space.checkFreshLine E.DeclDefNameRepeat
-                    oneOfWithFallback
-                      [ do  defName <- tryChompMatchingName name
-                            Space.chompAndCheckIndent E.DeclDefSpace E.DeclDefIndentEquals
-                            chompDefArgsAndBody maybeDocs start defName (Just tipe) []
-                      ]
-                      -- Annotation-only declaration (component commands/subscriptions)
-                      (Port maybeDocs (Src.Port (A.at start end name) tipe), endPos)
+                    do  defName <- chompMatchingName name
+                        Space.chompAndCheckIndent E.DeclDefSpace E.DeclDefIndentEquals
+                        chompDefArgsAndBody maybeDocs start defName (Just tipe) []
               ,
                 chompDefArgsAndBody maybeDocs start (A.at start end name) Nothing []
               ]
@@ -108,27 +104,24 @@ chompDefArgsAndBody maybeDocs start name tipe revArgs =
     ]
 
 
--- Like chompMatchingName but converts consuming errors to empty errors.
--- This allows oneOfWithFallback to recover when the name doesn't match,
--- which is needed for annotation-only declarations in component modules.
-tryChompMatchingName :: Name.Name -> Parser E.DeclDef (A.Located Name.Name)
-tryChompMatchingName expectedName =
+chompMatchingName :: Name.Name -> Parser E.DeclDef (A.Located Name.Name)
+chompMatchingName expectedName =
   let
     (P.Parser parserL) = Var.lower E.DeclDefNameRepeat
   in
-  P.Parser $ \state@(P.State _ _ _ _ sr sc) cok eok _ eerr ->
+  P.Parser $ \state@(P.State _ _ _ _ sr sc) cok eok cerr eerr ->
     let
       cokL name newState@(P.State _ _ _ _ er ec) =
         if expectedName == name
         then cok (A.At (A.Region (A.Position sr sc) (A.Position er ec)) name) newState
-        else eerr sr sc (E.DeclDefNameMatch name)
+        else cerr sr sc (E.DeclDefNameMatch name)
 
       eokL name newState@(P.State _ _ _ _ er ec) =
         if expectedName == name
         then eok (A.At (A.Region (A.Position sr sc) (A.Position er ec)) name) newState
         else eerr sr sc (E.DeclDefNameMatch name)
     in
-    parserL state cokL eokL (\r c e -> eerr r c e) eerr
+    parserL state cokL eokL cerr eerr
 
 
 

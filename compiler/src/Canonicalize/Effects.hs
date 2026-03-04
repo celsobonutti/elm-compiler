@@ -58,7 +58,6 @@ canonicalize moduleName maybePath env values unions aliases effects =
       let
         dict = Map.fromList (map toNameRegion values)
         msgName = A.toValue (Src._compMsg compDecl)
-        standardFuncs = ["init", "update", "view", "subscriptions", "onPropsChange"]
       in
       do  msg <- verifyEffectType (Src._compMsg compDecl) unions
           props <- verifyPropsType (Src._compProps compDecl) aliases
@@ -69,14 +68,10 @@ canonicalize moduleName maybePath env values unions aliases effects =
           propsChangeR <- verifyManager region dict "onPropsChange"
           let ctor = deriveCtorName moduleName
 
-          -- Scan for component commands and subscriptions from both:
-          -- 1. Annotation-only declarations (parsed as ports)
-          -- 2. Regular value declarations with effect signatures
-          let otherValues = filter (isNotStandardFunc standardFuncs) values
-          valueEffects <- traverse (detectComponentEffect env msgName) otherValues
+          -- Scan for component commands and subscriptions from port declarations
           portEffects <- traverse (detectComponentPortEffect env msgName) ports
-          let cmds = [(n, t) | Just (CompCmd n t) <- valueEffects ++ portEffects]
-          let subs = [(n, t) | Just (CompSub n t) <- valueEffects ++ portEffects]
+          let cmds = [(n, t) | Just (CompCmd n t) <- portEffects]
+          let subs = [(n, t) | Just (CompSub n t) <- portEffects]
 
           -- Read .elm.js file if there are commands or subscriptions
           jsSource <- if null cmds && null subs
@@ -223,43 +218,6 @@ deriveCtorName moduleName =
 data ComponentEffect
   = CompCmd Name.Name Can.Type    -- command name and payload type
   | CompSub Name.Name Can.Type    -- subscription name and payload type
-
-
-isNotStandardFunc :: [Name.Name] -> A.Located Src.Value -> Bool
-isNotStandardFunc standard (A.At _ (Src.Value (A.At _ name) _ _ _)) =
-  not (elem name standard)
-
-
-detectComponentEffect
-  :: Env.Env
-  -> Name.Name
-  -> A.Located Src.Value
-  -> Result i w (Maybe ComponentEffect)
-detectComponentEffect env msgName (A.At _ (Src.Value (A.At region name) _ _ maybeTipe)) =
-  case maybeTipe of
-    Nothing ->
-      Result.ok Nothing
-
-    Just srcType ->
-      do  (Can.Forall _ ctipe) <- Type.toAnnotation env srcType
-          let dealiased = Type.deepDealias ctipe
-          case classifyComponentEffect msgName dealiased of
-            Nothing ->
-              Result.ok Nothing
-
-            Just (CmdEffect payloadType) ->
-              case checkPayload payloadType of
-                Right () ->
-                  Result.ok (Just (CompCmd name payloadType))
-                Left (badType, err) ->
-                  Result.throw (Error.PortPayloadInvalid region name badType err)
-
-            Just (SubEffect payloadType) ->
-              case checkPayload payloadType of
-                Right () ->
-                  Result.ok (Just (CompSub name payloadType))
-                Left (badType, err) ->
-                  Result.throw (Error.PortPayloadInvalid region name badType err)
 
 
 detectComponentPortEffect
